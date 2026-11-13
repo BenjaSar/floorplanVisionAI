@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# Secrets and per-machine settings; .env.example is the tracked template.
+.env
+
+# Weights are addressed by layout, never committed (see README: "Weights layout").
+/yolo_checkpoints

@@ -1,0 +1,37 @@
+# Needs the NVIDIA container runtime on the host. Every ${VAR:?} is required:
+# copy .env.example to .env and fill it in. Run from the repository root:
+#   docker compose -f deploy/compose.yaml --env-file .env up --build
+services:
+  floorplan-service:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:?set BASE_IMAGE in .env}
+    environment:
+      # Container-side paths. They match the mounts below, not the host.
+      FLOORPLAN_ADAPTER_ROOT: /models/adapters
+      FLOORPLAN_INPUT_ROOT: /data/inputs
+      FLOORPLAN_RUNS_ROOT: /data/runs
+      # SAM3's checkpoint (facebook/sam3) is read from the Hugging Face cache.
+      HF_HOME: /models/huggingface
+      UVICORN_HOST: ${UVICORN_HOST:?set UVICORN_HOST in .env}
+      UVICORN_PORT: ${UVICORN_PORT:?set UVICORN_PORT in .env}
+    ports:
+      - "${UVICORN_PORT}:${UVICORN_PORT}"
+    volumes:
+      - ${HOST_ADAPTER_ROOT:?set HOST_ADAPTER_ROOT in .env}:/models/adapters:ro
+      - ${HOST_INPUT_ROOT:?set HOST_INPUT_ROOT in .env}:/data/inputs:ro
+      - ${HOST_RUNS_ROOT:?set HOST_RUNS_ROOT in .env}:/data/runs
+      - ${HOST_HF_HOME:?set HOST_HF_HOME in .env}:/models/huggingface
+      # Must be exactly <WORKDIR>/yolo_checkpoints: the pipeline finds its YOLO
+      # weights by layout. A wrong mount does not fail -- the detector logs
+      # "model load failed" and the run finishes with no door/window detections.
+      - ${HOST_YOLO_CHECKPOINTS:?set HOST_YOLO_CHECKPOINTS in .env}:/app/yolo_checkpoints:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

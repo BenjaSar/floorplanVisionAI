@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "floorplan-service"
+version = "0.1.0"
+description = "HTTP service that runs the pinned floor plan annotation release."
+requires-python = ">=3.12"
+# The pipeline's dependencies are NOT listed here. They are pinned in
+# preprocessing/requirements.txt, frozen from the environment the release was
+# measured in -- its setup.py does not cover unsloth, transformers or ultralytics.
+# Install that file first (see README.md). pydantic below matches its pin exactly.
+dependencies = [
+    "fastapi==0.162.0",
+    "uvicorn==0.54.0",
+    "pydantic==2.12.5",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.1.1",
+    "httpx==0.28.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]

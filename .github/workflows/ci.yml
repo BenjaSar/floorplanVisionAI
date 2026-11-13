@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # The submodule is the pipeline. Without it the pin test has nothing to
+      # check, and that test exists because a broken pointer once went unnoticed
+      # for two months.
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Service dependencies only. The pipeline's own stack (torch, unsloth, ...)
+      # is never imported here: the service reaches it through release.py, and
+      # the tests stub that boundary.
+      - run: pip install -e ".[dev]"
+
+      - run: pytest

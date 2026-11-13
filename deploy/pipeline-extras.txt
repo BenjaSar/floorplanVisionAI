@@ -1,0 +1,13 @@
+# Pipeline dependencies that the PINNED preprocessing/requirements.txt does not list.
+#
+# ultralytics is imported by the YOLO door/window detector and by the SAM3
+# loader, yet the pinned requirements file lacks it. The detector catches the
+# resulting failure and only logs "model load failed", so an image built from
+# that file alone runs to completion with no door/window detections. The pinned
+# release.py cannot tell; a later pipeline commit's can.
+#
+# Delete this file (and the Dockerfile and README lines that install it) once
+# the pinned preprocessing/requirements.txt lists ultralytics itself.
+#
+# Version = the one in the environment the release was measured in.
+ultralytics==8.4.104
