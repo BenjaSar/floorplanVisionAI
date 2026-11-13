@@ -11,9 +11,19 @@ jobs:
       # The submodule is the pipeline. Without it the pin test has nothing to
       # check, and that test exists because a broken pointer once went unnoticed
       # for two months.
+      #
+      # The submodule lives in a separate repository, and GITHUB_TOKEN is
+      # scoped to this one. That is enough while the pipeline repository is
+      # public: a credential it does not accept is ignored on a public read.
+      # While it is private the clone fails as "remote: Repository not found"
+      # -- GitHub answers 404, not 403, for a repository the requester cannot
+      # see, so the message names neither the permission nor the cause. Set the
+      # PIPELINE_REPO_TOKEN secret to a token with read access to BOTH
+      # repositories to cover that case; unset, this is the previous behaviour.
       - uses: actions/checkout@v4
         with:
           submodules: true
+          token: ${{ secrets.PIPELINE_REPO_TOKEN || github.token }}
 
       - uses: actions/setup-python@v5
         with:

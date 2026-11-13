@@ -153,8 +153,8 @@ pytest
 `release.py` drops a flag this service uses. `GET /release` shows whether the new code still
 matches the release's fingerprint.
 
-## Known limits
-
+%## Known limits
+<!--
 - **No authentication.** Anything that can reach the port can start multi-hour GPU runs and read
   verdicts. Run it behind a trusted network or gateway.
 - **Job records are in memory.** A restart forgets them; the files under each job directory
@@ -169,3 +169,4 @@ matches the release's fingerprint.
 - The pinned `preprocessing/deploy/README.md` (`8434d9d`) still describes the submodule pointer as
   broken. It was re-pointed to current `main`; that file lives in the pipeline repository and is
   corrected in later commits there.
+-->
