@@ -20,3 +20,7 @@ class Job:
     exit_code: Optional[int] = None
     verdict: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
+    # How drawing the run went. None until the run has finished; stays None
+    # when the run failed, because there was nothing to draw. A job whose
+    # pictures failed is still a succeeded job -- see JobRunner._execute.
+    visualization: Optional[Dict[str, Any]] = None

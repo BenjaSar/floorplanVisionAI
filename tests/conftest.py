@@ -1,6 +1,6 @@
 import pytest
 
-from fakes import BATCH
+from fakes import BATCH, FakeVisualizer
 from floorplan_service.jobs import JobRunner
 from floorplan_service.settings import Settings
 
@@ -19,11 +19,15 @@ def settings(tmp_path) -> Settings:
 
 @pytest.fixture
 def make_runner(settings):
-    """JobRunner factory; every runner built is shut down, so no thread outlives its test."""
+    """JobRunner factory; every runner built is shut down, so no thread outlives its test.
+
+    A test that does not care how the run was drawn gets a visualizer that
+    always succeeds; one that does passes its own.
+    """
     built = []
 
-    def factory(release) -> JobRunner:
-        runner = JobRunner(release, settings.runs_root)
+    def factory(release, visualize=None) -> JobRunner:
+        runner = JobRunner(release, settings.runs_root, visualize or FakeVisualizer())
         built.append(runner)
         return runner
 

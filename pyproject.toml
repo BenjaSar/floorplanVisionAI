@@ -15,6 +15,9 @@ dependencies = [
     "fastapi==0.162.0",
     "uvicorn==0.54.0",
     "pydantic==2.12.5",
+    # Multipart upload parsing. FastAPI raises at route definition without it,
+    # so POST /uploads does not merely fail -- the app does not start.
+    "python-multipart==0.0.20",
 ]
 
 [project.optional-dependencies]

@@ -20,6 +20,10 @@ REQUIRED_ENV = (ENV_ADAPTER_ROOT, ENV_INPUT_ROOT, ENV_RUNS_ROOT)
 # src/floorplan_service/settings.py -> parents[2] is the repository root.
 DEFAULT_PIPELINE_ROOT = Path(__file__).resolve().parents[2] / "preprocessing"
 RELEASE_SCRIPT = Path("deploy") / "release.py"
+VISUALIZE_SCRIPT = Path("scripts") / "visualize_bbox.py"
+# visualize_bbox.py imports the pipeline package, which the container does not
+# install; this is the directory that import is resolved from.
+PIPELINE_SRC = Path("src")
 
 
 class SettingsError(RuntimeError):
@@ -40,6 +44,14 @@ class Settings:
     @property
     def release_script(self) -> Path:
         return self.pipeline_root / RELEASE_SCRIPT
+
+    @property
+    def visualize_script(self) -> Path:
+        return self.pipeline_root / VISUALIZE_SCRIPT
+
+    @property
+    def pipeline_src(self) -> Path:
+        return self.pipeline_root / PIPELINE_SRC
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":

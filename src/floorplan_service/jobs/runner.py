@@ -6,7 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from ..releases import ReleaseCli
+from ..releases import RUN_DIR, ReleaseCli
+from ..visualize import VisualizationResult, VisualizeCli
 from .models import Job, JobStatus
 
 logger = logging.getLogger(__name__)
@@ -17,15 +18,25 @@ logger = logging.getLogger(__name__)
 MAX_CONCURRENT_RUNS = 1
 
 
+class NoRunToDraw(ValueError):
+    """This job never produced a valid release, so there is nothing to draw."""
+
+
 class JobRunner:
     """Runs submitted jobs one at a time and reports their state.
 
     State is in memory. A restart forgets every job, but not its files: the
-    run, the verdict and the log stay under the job's own directory.
+    run, the verdict, the logs and the pictures stay under the job's own
+    directory.
+
+    The visualizer is not optional. A run whose pictures are drawn only when
+    someone remembers to ask is how the pipeline spent months writing
+    annotations nobody looked at.
     """
 
-    def __init__(self, release: ReleaseCli, runs_root: Path):
+    def __init__(self, release: ReleaseCli, runs_root: Path, visualize: VisualizeCli):
         self._release = release
+        self._visualize = visualize
         self._runs_root = runs_root
         self._executor = ThreadPoolExecutor(
             max_workers=MAX_CONCURRENT_RUNS, thread_name_prefix="pipeline-job"
@@ -54,6 +65,25 @@ class JobRunner:
         self._futures[job_id].result(timeout)
         return self.get(job_id)
 
+    def visualize(self, job_id: str) -> Job:
+        """Draw a finished run again, and report how that went.
+
+        A drawing that failed used to cost the whole run to recover: the
+        detections were on disk and unreachable. Drawing is CPU work over
+        files that already exist, so this runs here rather than on the queue
+        the GPU shares -- a re-draw does not wait behind a run.
+
+        KeyError if the id is unknown; NoRunToDraw if the job never produced
+        a valid release.
+        """
+        job = self.get(job_id)
+        if job is None:
+            raise KeyError(job_id)
+        if not _produced_a_release(job.exit_code, job.verdict):
+            raise NoRunToDraw(f"job {job_id!r} produced no valid release to draw")
+        self._update(job_id, visualization=self._draw(job))
+        return self.get(job_id)
+
     def shutdown(self) -> None:
         """Drop queued jobs. A run already in flight is not stopped: it belongs
         to its own process and the pipeline's run lock still guards the GPU."""
@@ -76,10 +106,42 @@ class JobRunner:
             exit_code=result.exit_code,
             verdict=result.verdict,
             error=None if result.ok else result.log_tail,
+            visualization=(
+                self._draw(job)
+                if _produced_a_release(result.exit_code, result.verdict)
+                else None
+            ),
         )
+
+    def _draw(self, job: Job) -> Dict[str, Any]:
+        """Draw the finished run. Never fails the job that produced it.
+
+        The detections are the product; the pictures are a view of them. A
+        visualizer that cannot run leaves a succeeded job carrying the reason,
+        not a failed job carrying nothing.
+        """
+        try:
+            drawn = self._visualize.run(job.workdir / RUN_DIR, job.workdir)
+        except Exception as exc:
+            logger.exception("job %s produced no visualization", job.id)
+            drawn = VisualizationResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+        return drawn.as_dict()
 
     def _update(self, job_id: str, **fields: Any) -> None:
         with self._lock:
             job = self._jobs[job_id]
             for name, value in fields.items():
                 setattr(job, name, value)
+
+
+def _produced_a_release(exit_code: Optional[int], verdict: Optional[Dict[str, Any]]) -> bool:
+    """Whether there is a valid run on disk worth drawing.
+
+    Both conditions, not either: release.py exits 0 only when its postflight
+    passed, and the verdict is what says so. Drawing a run that failed its
+    postflight would put pictures of an invalid release in front of someone.
+
+    Takes the two fields rather than a ReleaseResult because a re-draw asks
+    the same question of a stored Job, and one definition cannot drift.
+    """
+    return exit_code == 0 and bool((verdict or {}).get("ok"))

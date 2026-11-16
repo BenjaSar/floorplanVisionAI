@@ -3,7 +3,9 @@ import sys
 
 import pytest
 
+from floorplan_service.process import ProcessTimeout
 from floorplan_service.releases import (
+    DEFAULT_RUN_TIMEOUT_SECONDS,
     LOG_FILE,
     LOG_TAIL_BYTES,
     RUN_DIR,
@@ -106,3 +108,24 @@ def test_the_log_tail_is_bounded_and_keeps_the_end(stub, tmp_path):
     outcome = stub(exit_code=1, stderr=flood).run(tmp_path, workdir)
     assert len(outcome.log_tail) <= LOG_TAIL_BYTES
     assert "THE-ACTUAL-ERROR" in outcome.log_tail
+
+
+def test_a_run_that_never_ends_is_killed_rather_than_held(tmp_path):
+    """One worker, one card. A run with no end is every later job's problem."""
+    script = tmp_path / "release.py"
+    script.write_text("import time; time.sleep(600)")
+    workdir = tmp_path / "job"
+    workdir.mkdir()
+
+    cli = ReleaseCli(script, tmp_path / "adapters", python=sys.executable, timeout=1)
+
+    with pytest.raises(ProcessTimeout):
+        cli.run(tmp_path / "pdfs", workdir)
+
+
+def test_the_run_budget_is_a_ceiling_a_real_run_stays_far_below(stub, tmp_path):
+    """The longest run measured is 3 h 27 m. The default must not bite it."""
+    workdir = tmp_path / "job"
+    workdir.mkdir()
+    assert DEFAULT_RUN_TIMEOUT_SECONDS > 4 * 60 * 60
+    assert stub(verdict={"ok": True}).run(tmp_path, workdir).ok

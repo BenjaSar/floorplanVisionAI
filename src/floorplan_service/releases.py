@@ -15,17 +15,24 @@ Two process-boundary facts shape the code:
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .process import run_logged
+
 VERDICT_FILE = "verdict.json"
 LOG_FILE = "release.log"
 RUN_DIR = "run"
 LOG_TAIL_BYTES = 2000
+
+# A ceiling, not an expectation. The longest run measured is 3 h 27 m for 48
+# pages, and the pipeline's RAM caps a run near 100 pages, so a healthy run
+# stays far below this. What it buys is an end: without it a wedged pipeline
+# holds the single worker for as long as the service runs.
+DEFAULT_RUN_TIMEOUT_SECONDS = 12 * 60 * 60
 
 # The pinned submodule is read-only to this repository. Without this, every run
 # writes __pycache__ into it and git reports the submodule as modified.
@@ -66,10 +73,17 @@ class ReleaseResult:
 
 
 class ReleaseCli:
-    def __init__(self, script: Path, adapter_root: Path, python: str = sys.executable):
+    def __init__(
+        self,
+        script: Path,
+        adapter_root: Path,
+        python: str = sys.executable,
+        timeout: float = DEFAULT_RUN_TIMEOUT_SECONDS,
+    ):
         self._script = script
         self._adapter_root = adapter_root
         self._python = python
+        self._timeout = timeout
 
     def check(self) -> ReleaseResult:
         """Preflight only: code, adapter content, recall band. No GPU, no run."""
@@ -83,6 +97,12 @@ class ReleaseCli:
         )
 
     def _invoke(self, args: List[str], workdir: Path) -> ReleaseResult:
+        """Run release.py and report what it said.
+
+        A timeout raises rather than returning: there is no exit code and no
+        verdict to report, and JobRunner already turns a raising release into
+        a failed job carrying the reason.
+        """
         verdict_path = workdir / VERDICT_FILE
         log_path = workdir / LOG_FILE
         argv = [
@@ -92,17 +112,16 @@ class ReleaseCli:
             *args,
             Flag.OUT, str(verdict_path),
         ]
-        with open(log_path, "wb") as log:
-            completed = subprocess.run(
-                argv,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                env={**os.environ, **NO_BYTECODE_ENV},
-                check=False,
-            )
+        exit_code = run_logged(
+            argv,
+            log_path,
+            env={**os.environ, **NO_BYTECODE_ENV},
+            timeout=self._timeout,
+            what="the release",
+        )
         verdict = _read_verdict(verdict_path)
         return ReleaseResult(
-            exit_code=completed.returncode,
+            exit_code=exit_code,
             verdict=verdict,
             log_tail=None if verdict is not None else _tail(log_path),
         )

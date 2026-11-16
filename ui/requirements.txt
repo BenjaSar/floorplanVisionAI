@@ -1,0 +1,5 @@
+# The UI is a separate process and a separate install. It talks to
+# floorplan-service over HTTP and never imports the service or the pipeline,
+# so none of this belongs in the image that carries the GPU stack.
+streamlit==1.67.0
+requests==2.31.0

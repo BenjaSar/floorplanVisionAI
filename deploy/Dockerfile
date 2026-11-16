@@ -17,6 +17,13 @@ FROM ${BASE_IMAGE}
 # be mounted at /app/yolo_checkpoints (see compose.yaml).
 WORKDIR /app
 
+# The pipeline package is never installed here -- the service does not import
+# it. preprocessing/scripts/visualize_bbox.py does, at module scope, so without
+# this the script fails at import before parsing an argument. The service sets
+# the same path on the subprocess it launches (src/floorplan_service/
+# visualize.py); this makes the script runnable by hand in the container too.
+ENV PYTHONPATH=/app/preprocessing/src
+
 # Dependencies first -- large, and they change least -- so this layer caches.
 COPY preprocessing/requirements.txt preprocessing/requirements.txt
 RUN pip install --no-cache-dir -r preprocessing/requirements.txt
