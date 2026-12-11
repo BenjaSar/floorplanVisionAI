@@ -30,6 +30,26 @@ RUN pip install --no-cache-dir -r preprocessing/requirements.txt
 COPY deploy/pipeline-extras.txt deploy/pipeline-extras.txt
 RUN pip install --no-cache-dir -r deploy/pipeline-extras.txt
 
+# The room-combine detector (xmarva) runs in its own interpreter: its torch and
+# mmcv cannot share the pipeline's environment, and its repository supports
+# Python 3.10/3.11 only. Laid out where release.json's room_combine.detector.root
+# ("../third_party", relative to /app/preprocessing) resolves: /app/third_party.
+# The same layout as the environment the result was measured with: CPython
+# 3.11.18 installed by uv 0.13.12 under third_party/uv_python.
+# The detector's repository and weights (712 MB) are mounted, not baked in --
+# see compose.yaml. release.py's preflight checks this environment's library
+# versions and the weights' digest before any run.
+ENV UV_PYTHON_INSTALL_DIR=/app/third_party/uv_python
+COPY deploy/xmarva-requirements.txt deploy/xmarva-requirements.txt
+RUN pip install --no-cache-dir uv==0.13.12 \
+    && uv python install 3.11.18 \
+    && uv venv --python 3.11.18 /app/third_party/xmarva_env \
+    && uv pip install --no-cache --python /app/third_party/xmarva_env/bin/python \
+        --index-strategy unsafe-best-match \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        --find-links https://download.openmmlab.com/mmcv/dist/cpu/torch2.1/index.html \
+        -r deploy/xmarva-requirements.txt
+
 COPY preprocessing/ preprocessing/
 COPY pyproject.toml ./
 COPY src/ src/

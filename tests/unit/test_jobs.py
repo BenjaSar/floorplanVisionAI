@@ -1,4 +1,5 @@
 import threading
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -248,3 +249,56 @@ def test_redrawing_an_unknown_job_is_an_error(make_runner):
     runner = make_runner(FakeRelease())
     with pytest.raises(KeyError):
         runner.visualize("nope")
+
+
+# ---------------------------------------------------------------------------
+# Timing. The clock is injected, so the timestamps are exact, not "close to now".
+# ---------------------------------------------------------------------------
+START = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def ticking(*seconds: float):
+    """A clock that returns START + each offset in turn, one per call."""
+    readings = iter(START + timedelta(seconds=offset) for offset in seconds)
+    return lambda: next(readings)
+
+
+def test_a_finished_job_records_when_it_started_and_when_it_ended(make_runner, settings):
+    runner = make_runner(FakeRelease(run_result=PASSED), clock=ticking(0, 95))
+    job = runner.wait(runner.submit(settings.input_root).id, WAIT_SECONDS)
+    assert job.started_at == START and job.finished_at == START + timedelta(seconds=95)
+    assert job.elapsed_seconds(now=START + timedelta(hours=9)) == 95
+
+
+def test_a_running_job_is_timed_against_now(make_runner, settings):
+    gate = threading.Event()
+    release = FakeRelease(gate=gate)
+    runner = make_runner(release, clock=ticking(0, 1))
+    job_id = runner.submit(settings.input_root).id
+    assert release.started.wait(WAIT_SECONDS)
+
+    running = runner.get(job_id)
+    assert running.finished_at is None
+    assert running.elapsed_seconds(now=START + timedelta(seconds=40)) == 40
+    gate.set()
+    runner.wait(job_id, WAIT_SECONDS)
+
+
+def test_a_queued_job_has_not_started_and_has_no_elapsed_time(make_runner, settings):
+    gate = threading.Event()
+    release = FakeRelease(gate=gate)
+    runner = make_runner(release, clock=ticking(0, 1, 2, 3))
+    first = runner.submit(settings.input_root)
+    assert release.started.wait(WAIT_SECONDS)
+    queued = runner.submit(settings.input_root)
+
+    waiting = runner.get(queued.id)
+    assert waiting.started_at is None and waiting.elapsed_seconds(now=START) is None
+    gate.set()
+    runner.wait(first.id, WAIT_SECONDS), runner.wait(queued.id, WAIT_SECONDS)
+
+
+def test_a_run_that_cannot_start_still_records_when_it_ended(make_runner, settings):
+    runner = make_runner(FakeRelease(raises=OSError("no interpreter")), clock=ticking(0, 3))
+    job = runner.wait(runner.submit(settings.input_root).id, WAIT_SECONDS)
+    assert job.status is JobStatus.FAILED and job.finished_at == START + timedelta(seconds=3)

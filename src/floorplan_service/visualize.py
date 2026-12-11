@@ -28,6 +28,9 @@ from typing import Any, Dict, Optional
 
 from .process import run_logged
 
+# What the script reads inside a run directory (preprocessing/scripts/visualize_bbox.py).
+from .run_layout import ANNOTATIONS_DIR, IMAGES_DIR
+
 logger = logging.getLogger(__name__)
 
 LOG_FILE = "visualize.log"
@@ -37,12 +40,6 @@ LOG_TAIL_BYTES = 2000
 # Half an hour covers the largest run the pipeline's RAM allows, and ends a
 # script that has stopped making progress instead of holding the worker.
 DEFAULT_DRAW_TIMEOUT_SECONDS = 30 * 60
-
-# What the script reads and writes inside a run directory
-# (preprocessing/scripts/visualize_bbox.py).
-IMAGES_DIR = "images"
-ANNOTATIONS_DIR = "processed_annotations"
-OUTPUT_DIR = "visualizations"
 
 
 class Flag:

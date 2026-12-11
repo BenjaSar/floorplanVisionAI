@@ -38,6 +38,13 @@ DEFAULT_RUN_TIMEOUT_SECONDS = 12 * 60 * 60
 # writes __pycache__ into it and git reports the submodule as modified.
 NO_BYTECODE_ENV = {"PYTHONDONTWRITEBYTECODE": "1"}
 
+# The pipeline announces each step with print() (`_print_step`), and print() to
+# a file is block-buffered: a step header would reach the log only once kilobytes
+# of later output had piled up behind it. `progress.read` reports the current
+# step from those headers, so the console is written through as it is produced.
+# release.py hands its environment on to main.py, so this reaches the pipeline.
+UNBUFFERED_ENV = {"PYTHONUNBUFFERED": "1"}
+
 
 class Flag:
     """Every release.py flag this service passes -- its whole contract with the
@@ -115,7 +122,7 @@ class ReleaseCli:
         exit_code = run_logged(
             argv,
             log_path,
-            env={**os.environ, **NO_BYTECODE_ENV},
+            env={**os.environ, **NO_BYTECODE_ENV, **UNBUFFERED_ENV},
             timeout=self._timeout,
             what="the release",
         )

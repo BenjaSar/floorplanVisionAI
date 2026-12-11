@@ -1,0 +1,5 @@
+# The demo recorder is a third separate install: a headless browser and an
+# ffmpeg build, neither of which belongs beside the service or the UI.
+# After installing: `python -m playwright install chromium-headless-shell`.
+playwright==1.65.3
+imageio-ffmpeg==0.8.2

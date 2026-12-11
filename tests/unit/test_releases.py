@@ -35,6 +35,7 @@ if plan["verdict"] is not None:
         **plan["verdict"],
         "argv": sys.argv[1:],
         "no_bytecode": os.environ.get("PYTHONDONTWRITEBYTECODE"),
+        "unbuffered": os.environ.get("PYTHONUNBUFFERED"),
     }))
 sys.exit(plan["exit"])
 '''
@@ -72,6 +73,13 @@ def test_stdout_noise_does_not_break_verdict_parsing(stub):
 
 def test_the_release_subprocess_cannot_write_bytecode_into_the_pinned_checkout(stub):
     assert stub(verdict={"ok": True}).check().verdict["no_bytecode"] == "1"
+
+
+def test_the_release_console_is_written_through_so_step_headers_reach_the_log(stub, tmp_path):
+    """progress.read reports the step from printed headers; a buffered print arrives late."""
+    workdir = tmp_path / "job"
+    workdir.mkdir()
+    assert stub(verdict={"ok": True}).run(tmp_path / "pdfs", workdir).verdict["unbuffered"] == "1"
 
 
 def test_run_directs_output_and_verdict_into_the_job_directory(stub, tmp_path):

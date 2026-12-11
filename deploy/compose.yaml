@@ -28,6 +28,24 @@ services:
       # weights by layout. A wrong mount does not fail -- the detector logs
       # "model load failed" and the run finishes with no door/window detections.
       - ${HOST_YOLO_CHECKPOINTS:?set HOST_YOLO_CHECKPOINTS in .env}:/app/yolo_checkpoints:ro
+      # Must be exactly <WORKDIR>/gt_segmentation, for the same reason: the
+      # pipeline resolves it from its project root (preprocessing/src/
+      # preprocessing_annotations/config/config.py takes parents[4], which is
+      # this WORKDIR). STEP 7's COCO export reads split_group_map.json from
+      # here and RAISES when it is absent -- measured 2026-11-19 from a
+      # checkout without it: the run exits 1 after annotating every page and
+      # writes no coco/ at all. Only split_group_map.json is read by a run;
+      # the GT images and result.json in that directory are for the offline
+      # eval harnesses and need not be mounted.
+      - ${HOST_GT_SEGMENTATION:?set HOST_GT_SEGMENTATION in .env}:/app/gt_segmentation:ro
+      # The room-combine detector's repository checkout, with its weights in
+      # weights/ (preprocessing/deploy/release.json: room_combine.detector).
+      # Must be exactly /app/third_party/xmarva-floorplan-detection: the
+      # manifest resolves it from /app/preprocessing/../third_party, beside the
+      # environment the image builds there. A wrong mount is not silent:
+      # release.py's preflight fails, naming the missing or different file.
+      # The weights are CC BY-NC (trained on CubiCasa5k): non-commercial use only.
+      - ${HOST_XMARVA_REPO:?set HOST_XMARVA_REPO in .env}:/app/third_party/xmarva-floorplan-detection:ro
     deploy:
       resources:
         reservations:

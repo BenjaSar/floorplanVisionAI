@@ -3,8 +3,9 @@ import threading
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from ..releases import RUN_DIR, ReleaseCli
 from ..visualize import VisualizationResult, VisualizeCli
@@ -16,6 +17,10 @@ logger = logging.getLogger(__name__)
 # pipeline's own run lock enforces the same limit across processes; this makes
 # the queue explicit inside this one.
 MAX_CONCURRENT_RUNS = 1
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class NoRunToDraw(ValueError):
@@ -34,10 +39,17 @@ class JobRunner:
     annotations nobody looked at.
     """
 
-    def __init__(self, release: ReleaseCli, runs_root: Path, visualize: VisualizeCli):
+    def __init__(
+        self,
+        release: ReleaseCli,
+        runs_root: Path,
+        visualize: VisualizeCli,
+        clock: Callable[[], datetime] = utc_now,
+    ):
         self._release = release
         self._visualize = visualize
         self._runs_root = runs_root
+        self._clock = clock
         self._executor = ThreadPoolExecutor(
             max_workers=MAX_CONCURRENT_RUNS, thread_name_prefix="pipeline-job"
         )
@@ -79,7 +91,7 @@ class JobRunner:
         job = self.get(job_id)
         if job is None:
             raise KeyError(job_id)
-        if not _produced_a_release(job.exit_code, job.verdict):
+        if not produced_a_release(job.exit_code, job.verdict):
             raise NoRunToDraw(f"job {job_id!r} produced no valid release to draw")
         self._update(job_id, visualization=self._draw(job))
         return self.get(job_id)
@@ -90,7 +102,7 @@ class JobRunner:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     def _execute(self, job_id: str) -> None:
-        self._update(job_id, status=JobStatus.RUNNING)
+        self._update(job_id, status=JobStatus.RUNNING, started_at=self._clock())
         job = self.get(job_id)
         try:
             result = self._release.run(job.input_dir, job.workdir)
@@ -98,19 +110,24 @@ class JobRunner:
             # A run that cannot even start must end FAILED with a reason, not
             # disappear into the executor's swallowed future.
             logger.exception("job %s could not run", job_id)
-            self._update(job_id, status=JobStatus.FAILED, error=f"{type(exc).__name__}: {exc}")
+            self._update(
+                job_id,
+                status=JobStatus.FAILED,
+                error=f"{type(exc).__name__}: {exc}",
+                finished_at=self._clock(),
+            )
             return
+        visualization = (
+            self._draw(job) if produced_a_release(result.exit_code, result.verdict) else None
+        )
         self._update(
             job_id,
             status=JobStatus.SUCCEEDED if result.ok else JobStatus.FAILED,
             exit_code=result.exit_code,
             verdict=result.verdict,
             error=None if result.ok else result.log_tail,
-            visualization=(
-                self._draw(job)
-                if _produced_a_release(result.exit_code, result.verdict)
-                else None
-            ),
+            visualization=visualization,
+            finished_at=self._clock(),
         )
 
     def _draw(self, job: Job) -> Dict[str, Any]:
@@ -134,7 +151,7 @@ class JobRunner:
                 setattr(job, name, value)
 
 
-def _produced_a_release(exit_code: Optional[int], verdict: Optional[Dict[str, Any]]) -> bool:
+def produced_a_release(exit_code: Optional[int], verdict: Optional[Dict[str, Any]]) -> bool:
     """Whether there is a valid run on disk worth drawing.
 
     Both conditions, not either: release.py exits 0 only when its postflight

@@ -9,3 +9,5 @@ __pycache__/
 
 # Weights are addressed by layout, never committed (see README: "Weights layout").
 /yolo_checkpoints
+
+**/unsloth_compiled_cache/**

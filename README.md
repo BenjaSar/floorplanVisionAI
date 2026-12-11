@@ -13,10 +13,11 @@ recorded about itself) remain the single definition of a valid run.
 | Path | Role |
 |---|---|
 | `preprocessing/` | The pipeline — submodule, read-only from here. Its own docs: `preprocessing/README.md`, `preprocessing/deploy/README.md` |
-| `src/floorplan_service/` | The service: `settings`, `releases` (adapter over `release.py`), `visualize` (adapter over `visualize_bbox.py`), `uploads`, `results`, `jobs/`, `api/` |
-| `ui/` | A Streamlit page. A **separate process and a separate install** — it talks to this service over HTTP and imports nothing from it |
-| `tests/` | `unit/` and `integration/`; no GPU, no pipeline stack |
-| `deploy/` | `Dockerfile`, `compose.yaml`, `pipeline-extras.txt` |
+| `src/floorplan_service/` | The service: `settings`, `releases` (adapter over `release.py`), `visualize` (adapter over `visualize_bbox.py`), `uploads`, `results`, `progress`, `exports`, `run_layout` (the run directory's file names, each citing its pipeline writer), `jobs/`, `api/` |
+| `ui/` | A Streamlit page. A **separate process and a separate install** — it talks to this service over HTTP and imports nothing from it. `run_view.py` holds the page's arithmetic, without Streamlit, so it is unit-tested |
+| `demo/` | Records the UI processing real files in a headless browser and cuts the recording to a length. A **third separate install**; touches only the browser |
+| `tests/` | `unit/`, `integration/` and `demo/`; no GPU, no pipeline stack, no browser |
+| `deploy/` | `Dockerfile`, `compose.yaml`, `pipeline-extras.txt`; `run_local.sh` starts service + UI on a host without Docker |
 | `.github/workflows/ci.yml` | Submodule-aware CI |
 
 ## Setup
@@ -46,6 +47,11 @@ variable stops startup and names every variable that is missing.
 | `FLOORPLAN_PIPELINE_ROOT` | Optional. Defaults to the `preprocessing/` submodule |
 | `UVICORN_HOST`, `UVICORN_PORT` | Bind address; uvicorn reads these itself |
 
+`deploy/compose.yaml` takes four more host paths — the adapter, input and runs
+roots, the Hugging Face cache, the YOLO checkpoints and `HOST_GT_SEGMENTATION`.
+The last two are mounted **inside the image at fixed paths** because the pipeline
+finds them by layout; see "Data and weights layout" below.
+
 ## Run
 
 ```bash
@@ -53,18 +59,41 @@ set -a; source .env; set +a
 uvicorn --factory floorplan_service.api.app:build_app
 ```
 
+**On a host without Docker** (service in the pipeline's venv, UI in its own),
+[`deploy/run_local.sh`](deploy/run_local.sh) does setup and start in one command:
+
+```bash
+deploy/run_local.sh --input <inputs dir> --output <runs dir> [--service-port 8000] [--ui-port 8501]
+```
+
+It creates both directories if missing, installs `python-multipart` (pin read from
+`pyproject.toml`) beside the pipeline venv and the UI's venv if missing, refuses a busy port,
+starts the service on 127.0.0.1, waits for `/health`, stops with exit 1 unless `/release` is 200,
+then runs the UI in the foreground. Ctrl+C stops both (a job already running is not stopped).
+Service log: `<runs dir>/service.log`. Other locations default to the workspace above this
+checkout and are overridden by `FLOORPLAN_WORKSPACE`, `FLOORPLAN_PYTHON`,
+`FLOORPLAN_PIPELINE_ROOT`, `FLOORPLAN_ADAPTER_ROOT`, `FLOORPLAN_SVC_DEPS`, `FLOORPLAN_UI_VENV`
+(see the script header). Exit codes: 0 stopped normally, 1 startup failed, 2 bad usage.
+
 | Method | Path | Behaviour |
 |---|---|---|
 | `GET` | `/health` | Liveness only. Cheap |
 | `GET` | `/release` | Runs `release.py --check` (fingerprint, adapter digest, band). `200` + verdict if intact, `503` + the failing check if not. Digests ~100 MB of weights, so it is a deep check, not a probe |
 | `POST` | `/jobs` | Body `{"input": "<name under the input root>"}`. `202` + job; `400` if the name leaves the root; `404` if it is not a directory; `422` if empty |
 | `POST` | `/uploads` | Multipart `files`. Stores them under a server-generated directory in the input root and returns its name for `POST /jobs`. `201`; `400` if a file is not a PDF/PNG/JPG/TIFF, is nameless or repeats another's name; `422` if no file is sent |
-| `GET` | `/jobs/{id}` | `status` (`queued` → `running` → `succeeded` \| `failed`), `exit_code`, `verdict`, `error`, `visualization`. `404` if unknown |
+| `GET` | `/jobs/{id}` | `status` (`queued` → `running` → `succeeded` \| `failed`), `exit_code`, `verdict`, `error`, `visualization`, `started_at`, `finished_at`, `elapsed_seconds` (measured by the service's clock, `null` until the job starts). `404` if unknown |
+| `GET` | `/jobs/{id}/progress` | How far the run has got, read from the files it is writing: the `STEP n:` headers printed so far, every page and where it is, per-page `vlm_annotation` / `sft_filter` rows from `run_metrics.jsonl`, the order STEP 3 finished pages in, and drops per filter once the run has written them. Empty for a job that has written nothing. `404` if unknown |
+| `GET` | `/jobs/{id}/pages/{stem}/raw_overlay.png` | STEP 3's raw VLM boxes on one page (`debug_overlays/`), available while the run is still going. Served only once the PNG is whole (it ends in its IEND chunk): STEP 3 writes it in place, and streaming a file still being written broke the response in a live run. `404` if not drawn yet or still being written; `400` if the stem leaves the run |
+| `GET` | `/jobs/{id}/skipped` | Every page that left no processed annotation, with each reason the run recorded: the classifier's `skip_reason` (from the run manifest, written at the end of the run), STEP 4's `page_reason`, drops per filter and `error` (from `dropped_page_attribution/`) |
+| `GET` | `/jobs/{id}/skipped/{name}` | A set-aside page's image. `404` if absent; `400` if the name leaves `skipped_pages/` |
+| `GET` | `/jobs/{id}/export.zip` | `processed_annotations/` and `coco/` as written, in one zip built once per job. `409` while the job is unfinished or if it produced no valid release; `404` if the run wrote neither directory |
 | `POST` | `/jobs/{id}/visualize` | Draws the job's run again and answers with the job. Synchronous — the run is on disk and drawing it is CPU work. `404` if unknown; `409` if the job produced no valid release |
 | `GET` | `/jobs/{id}/pages` | Every annotated page of the run: `stem`, `image_file`, `room_count`, and the URLs of its overview, crops and room list. Empty while the job is unfinished or if every page was skipped |
 | `GET` | `/jobs/{id}/pages/{stem}/rooms` | The page's rooms, with `box_convention` stated on the wire |
 | `GET` | `/jobs/{id}/pages/{stem}/overview.png` | The full-page overlay |
 | `GET` | `/jobs/{id}/pages/{stem}/regions/{name}` | One room crop. `404` if the crop does not belong to that page |
+| `GET` | `/jobs/{id}/pages/{stem}/combined` | The page after the room-combine step: each named room with its `label_bbox` and, when one was attached, its `extent_bbox` / `extent_score`; `unnamed_rooms` (room boxes no single label claimed); `counts`; `extent_source`. `404` when the run has no combined result for the page — the job's `verdict.room_combine` says why |
+| `GET` | `/jobs/{id}/pages/{stem}/combined.png` | The combined picture: blue = named room's extent, grey = named room with label box only, orange = unnamed room |
 
 A job's directory under the runs root holds `release.log` (console output), `verdict.json`
 (release.py's verdict), `visualize.log` and `run/` (the pipeline's output, laid out as in the
@@ -115,10 +144,42 @@ import, before parsing an argument.
 **The boxes are label-sized.** They bound each room's text, not its walls (`box_convention:
 "label"`). `GET .../rooms` says so in its response; anything that renders them must say so too.
 
-## Weights layout — read before a real run
+### Room combine: room-sized boxes, on by default
 
-Three things make a run finish **successfully with missing door/window detections**. None of
-them raises: both detectors catch the load failure, log it, and carry on.
+`release.py` runs its room-combine step after every accepted run (preprocessing/deploy/README.md,
+"Room combine"): xmarva room boxes become the extents of the run's named rooms, written to
+`run/room_combine/`. The service passes no flag for it. Its outcome is `verdict.room_combine`
+(`status` `ok` | `failed` | `skipped`, with a `reason`); it never changes the job's status, so a
+failed combine leaves a succeeded job whose label results stand. `GET /jobs/{id}/pages` adds
+`combined_room_count`, `combined_url` and `combined_overview_url` to each page, `null` when the
+page was not combined; every existing field is unchanged. The step adds about 44 s of CPU per
+page after the GPU run (measured: 42 m 41 s for 58 pages).
+
+## Data and weights layout — read before a real run
+
+The pipeline resolves both its weights and one data file from its **project root**, which is
+`parents[4]` of `preprocessing/src/preprocessing_annotations/config/config.py` — this
+repository's root, and `/app` in the image. There is no environment override for any of them.
+
+**The one that stops a run dead:** STEP 7's COCO export loads
+`<root>/gt_segmentation/split_group_map.json` (`orchestration/pipeline.py:1458` →
+`export/group_split.py:GroupMap.load`), and that call **raises** when the file is absent.
+Measured 2026-11-19 from a checkout without it: the run annotated all four pages, exited 1 at
+the export and wrote no `coco/` at all — hours of GPU time and no dataset. Mount it:
+`HOST_GT_SEGMENTATION` → `/app/gt_segmentation` (`deploy/compose.yaml`). Only
+`split_group_map.json` is read by a run; the GT images and `result.json` in that directory
+belong to the offline eval harnesses. On a development checkout of this repository, link it in
+beside `yolo_checkpoints`:
+
+```bash
+ln -s /path/to/gt_segmentation gt_segmentation
+```
+
+A pipeline commit later than the pinned one reports it before the GPU is spent, as the
+`export_inputs` check of `release.py --check` (and therefore in `GET /release`).
+
+Three further things make a run finish **successfully with missing door/window detections**.
+None of them raises: both detectors catch the load failure, log it, and carry on.
 
 The pipeline's `release.py` can catch all three: a later pipeline commit fails preflight when a
 detector the release enables cannot load (`GET /release` then returns `503`, and a job fails
@@ -174,7 +235,15 @@ pytest
 | `unit/test_visualize.py` | Real subprocess against a stub script: the run directory is passed, `PYTHONPATH` leads with the pipeline's `src` and does not discard an existing one, an empty run is skipped rather than run and failed |
 | `unit/test_uploads.py` | A traversing or absolute filename keeps only its basename, an unreadable type is refused before GPU time is spent, and one bad file in a batch writes nothing |
 | `unit/test_results.py` | Room counts come from the list the visualizer draws, not the legacy one; a corrupt page does not take down the listing; artifact paths cannot leave the run |
-| `integration/test_api.py` | Routes, status codes, a caller cannot choose where a run is written, an upload cannot write outside the input root, and every URL a page advertises resolves |
+| `unit/test_progress.py` | Step headers are the lines `_print_step` prints and nothing mentioned mid-line; every page counts once wherever it is; a classifier skip is not work to do; the last row per page and stage wins; a half-written last row is skipped until whole; a raw-overlay stem cannot leave its directory; an overlay is served only once it is a whole PNG |
+| `unit/test_skipped_pages.py` | A classifier skip carries the manifest's reason, a zero-room page its drops per filter, a failed page its error without an image; nothing is guessed before the manifest exists; the newest manifest wins |
+| `unit/test_exports.py` | The zip holds the annotation and COCO files byte for byte, is built once, never contains a symlink, and leaves no partial file behind |
+| `unit/test_run_view.py` | The UI's arithmetic: bars never divide by zero or overfill, elapsed time reads as a clock, release checks show name and outcome but **never a host path**, the newest drawn overlay is chosen, each skip states the recorded reason |
+| `integration/test_api.py` | Routes, status codes, a caller cannot choose where a run is written, an upload cannot write outside the input root, every URL a page, a progress report or a skipped list advertises resolves, elapsed time comes from the service's clock, a running or invalid job cannot be downloaded, and progress/skipped paths cannot leave the run |
+| `demo/test_timeline.py` | A cut never exceeds its limit, the wait is sped up by the smallest whole factor that fits, real-time parts that fill the limit are refused, marks out of order are refused |
+| `demo/test_compose.py` | ffmpeg's two-level filter escaping, trims at the marks, the "×N" label only on a sped-up wait, H.264 at 1920×1080, and a missing font, a missing recording or one that cannot fit stops before ffmpeg starts |
+| `demo/test_watchdog.py` | The recorder's stall rule: a value unchanged (or unreadable) for the limit is a stall, any change restarts the clock |
+| `integration/test_real_release_check.py` | The only test that runs the **real** pinned `release.py` through this service's own `ReleaseCli` (`--check`, no GPU): a verdict is written, it names its stage and its per-check verdicts, and `ReleaseResult.ok` agrees with it. Skips unless `FLOORPLAN_ADAPTER_ROOT` names a directory **and** the running interpreter can import the pipeline stack, so CI and a service-only virtualenv are unaffected |
 
 The suite installs only this service's dependencies (verified in a fresh virtualenv with no
 torch, unsloth, ultralytics, transformers or paddle). It never starts the real pipeline.
@@ -194,13 +263,75 @@ It is a separate process on purpose. The service shares its image and its GPU wi
 pipeline's stack; a browser form does not belong in there. It imports nothing from this
 service, so it can also be run from another machine that can reach the port.
 
-The first thing it shows is `GET /release`. A stale release pin or a detector that cannot load
-fails every job at preflight, and that is worth knowing before an upload rather than after a
-three-hour wait.
+The first thing it shows is `GET /release`, in the sidebar: the release name and each check
+by name and outcome — never a check's detail, which carries host paths. A stale release pin or
+a detector that cannot load fails every job at preflight, and that is worth knowing before an
+upload rather than after a three-hour wait. Settings are shown, not edited: postflight compares
+the run against every setting the release pins, so an edited threshold would produce a run the
+release refuses.
 
-**Verified:** the page serves and renders against a running service.
-**Not verified:** no job has been driven through it end to end — that needs a valid release pin
-and a free GPU (see the spike in `../plan/inference-pipeline-and-ui-design-2026-11-13.md`).
+While a job runs the page shows elapsed time, the step the run is in, VLM-annotation and
+SFT-filter page counts, and the newest page's raw VLM boxes — all from `GET /jobs/{id}/progress`.
+After it: drops per filter, a download of the annotations, the pages, and every page set aside
+with its recorded reason.
+
+Three choices keep the page light beside a run, each from a measurement on a live run:
+
+- **The release is checked once per browser session**, not on every refresh. `GET /release` runs
+  `release.py --check` (754 MB peak, 18 s); asked on every 10-second refresh, one was running
+  beside the pipeline for the whole run. A reload asks again.
+- **The job is kept in the URL** (`?job=<id>`), so a reload resumes the job it was showing.
+  Session state alone is lost on reload.
+- **Pages, crops and set-aside pages open lazily**: each expander fetches its images only while
+  open. Fetching them eagerly drew all 151 crops and every overview of a 7-page run on each
+  render — about 250 s; lazily, the results render in about 10 s.
+
+**Verified (2026-12-09):** against the service running the live pipeline checkout, `GET /release`
+returns `200` with all five checks passing. A real 7-page GPU job ran through the service
+(succeeded in 37 min): step headers arrived as printed, page counts rose, each page's raw overlay
+was served. The finished job's results were reopened from its URL in a fresh browser.
+`demo.record` / `demo.compose` were driven end to end against the real `create_app` serving a
+copy of a finished real run (no GPU), including a UI server frozen for 50 s mid-run: the
+recorder reloaded once and resumed the job.
+
+## Demo recording
+
+A recording of the UI running real files: uploaded through the page, processed by the
+service's real run, and toured afterwards. Nothing is staged or composited from stills.
+
+```bash
+pip install -r demo/requirements.txt                     # separate install
+python -m playwright install chromium-headless-shell
+
+# 1. Record. Needs the service and the UI running, and a free GPU.
+python -m demo.record --ui-url <UI URL> --input <plan.pdf> [--input <second.pdf>] \
+    --out-dir <dir> --name <name> --run-timeout <seconds>
+
+# 2. Cut. Re-runnable without the GPU.
+python -m demo.compose --marks <dir>/<name>.marks.json --font <a .ttf file> \
+    --out <dir>/<name>.mp4 [--max-seconds 180]
+```
+
+`record` writes the browser's own recording (`<name>.webm`, at the 1920×1080 viewport) and the
+three moments it marked: when the wait for the run began, when the run ended, and when the
+tour of the results ended. It exits `1` if the run failed — the recording is still written.
+`--run-timeout` has no default: size it to the input (STEP 3 measured 49–478 s a page).
+
+While it waits, `record` reloads the page if its elapsed time has not changed for
+`--stall-seconds` (default 120): on a live run the page stopped refreshing 5:34 in, while the
+model load took host memory to 220 MB free, and showed that frame for the rest of the run. The
+reload resumes the job from its URL; `reloads` in the marks file says how many there were.
+
+`compose` plays everything outside the wait in real time and speeds the wait up by the
+smallest whole factor that fits `--max-seconds`, labelled "×N" on screen for as long as it
+plays. It refuses a recording whose real-time parts alone exceed the limit; shorten
+`--hold-seconds` or `--lead-seconds` on `record` instead. Output is H.264, 1920×1080, 30 fps.
+
+Neither step calls the service: `record` drives a browser, `compose` reads `record`'s files.
+
+The headless Chromium Playwright downloads needs the host's shared libraries; `ldd` on its
+binary lists any that are missing (on the 2026-12-09 host: `libasound.so.2`). Emoji are not
+used in the UI because a headless host may have no emoji font; its icons are Streamlit's own.
 
 ## Container
 
@@ -212,7 +343,10 @@ docker compose -f deploy/compose.yaml --env-file .env up --build
 with its name; the Dockerfile lints clean (`docker buildx build --check`).
 **Not verified:** the image has never been built, and no job has run in it. Installing the
 pinned requirements into your `BASE_IMAGE` (CUDA + Python 3.12), and a GPU run inside the
-container, are untested. The YOLO mount at `/app/yolo_checkpoints` is fixed by the layout rule
+container, are untested. The same holds for the room-combine detector's environment the
+Dockerfile builds under `/app/third_party` (`deploy/xmarva-requirements.txt`, CPython 3.11.18
+via uv 0.13.12) and for its `HOST_XMARVA_REPO` mount; `release.py`'s preflight
+(`GET /release`) is what proves both inside a built container. The YOLO mount at `/app/yolo_checkpoints` is fixed by the layout rule
 above, not by preference.
 
 ## Moving the pipeline pin

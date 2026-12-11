@@ -26,8 +26,8 @@ def make_runner(settings):
     """
     built = []
 
-    def factory(release, visualize=None) -> JobRunner:
-        runner = JobRunner(release, settings.runs_root, visualize or FakeVisualizer())
+    def factory(release, visualize=None, **options) -> JobRunner:
+        runner = JobRunner(release, settings.runs_root, visualize or FakeVisualizer(), **options)
         built.append(runner)
         return runner
 
